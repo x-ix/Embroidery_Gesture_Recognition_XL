@@ -75,27 +75,45 @@ Usage:
 
 
 
+### Evaluation update (December 2026)
+
+An earlier version augmented the dataset before splitting it, so an augmented copy of a clip could land in training while the clip itself, or another copy of it, sat in validation. Validation was partly scoring near-duplicates of training data, and 95 of the 150 rows it scored were augmented copies, not real recordings.
+
+The fix: `dataset.py` now records which real clip each row comes from (`source` and `augmented` columns in `Augmented_Dataset.parquet`), `train.py` splits by clip so a clip and its copies always stay on the same side, and validation scores real clips only. `test_split.py` checks this.
+
+| Evaluation | Mean 5-fold accuracy | Mean F1 |
+|---|---|---|
+| Before: rows split regardless of clip | 0.94 to 0.95 | 0.94 to 0.95 |
+| After: split by clip, 55 real clips | 0.91 to 0.93 | 0.92 to 0.93 |
+
+The leak inflated accuracy by about two points, so the model was not simply memorising copies. With 55 real clips each clip is worth about 1.8 points, so treat these figures as approximate: the after range is the same code under PyTorch 2.0.1 and a newer build, one clip apart.
+
+The version submitted for assessment is commit [`2a57544`](https://github.com/x-ix/Embroidery_Gesture_Recognition_XL/tree/2a57544e316becd29890db81fd9b8b05d43e19b9). `best_model.pt` and `normalisation_stats.pt` were retrained on the clip-level split (Python 3.11.11, PyTorch 2.0.1, CPU): 9 of its 11 held-out clips are classified correctly, and on the bundled test case it agrees with the previous model on 51 of 52 frames.
+
+
 ### Miscellaneous
 Contents of [requirements.txt](requirements.txt):
 ```
 --index-url https://download.pytorch.org/whl/cu118
-torch==2.0.1 
+torch==2.0.1
 torchvision==0.15.2
 torchaudio==2.0.2
 
+
 --extra-index-url https://pypi.org/simple
 mediapipe==0.10.21
+pytorch-lamb==1.0.0
+transformers==4.31.0
+wandb==0.20.1
 numpy==1.26.4
-opencv-python==4.11.0.86
+scipy==1.15.3
+scikit-learn==1.7.0
 pandas==2.1.4
 matplotlib==3.10.3
 seaborn==0.13.2
-scikit-learn==1.7.0
-scipy==1.15.3
-transformers==4.53.1
 tqdm==4.67.1
-wandb==0.20.1
-pytorch-lamb==1.0.0
+opencv-python==4.11.0.86
+pyarrow==20.0.0
 ```
 
 

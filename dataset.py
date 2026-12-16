@@ -174,16 +174,23 @@ def augment_instance(X):
 
 
 
-def fill(concat_df, label):
+def fill(concat_df, label, prefix):
+    # Each real clip gets a source id and each augmented copy inherits the id of the clip it was made from,
+    # so train.py can keep a clip and its copies on the same side of a split (augmenting before splitting
+    # otherwise leaks near-duplicates of training clips into validation)
+    concat_df = concat_df.reset_index(drop=True)
+    concat_df['source'] = [f"{prefix}_{i}" for i in range(len(concat_df))]
+    concat_df['augmented'] = False
+
     augmented_rows = []
     for _ in range(75 - len(concat_df)):
-        orig = concat_df['Combined'].sample(n=1, random_state=rng.integers(0, 1_000_000)).values[0]
-        aug = augment_instance(np.array(orig))
-        augmented_rows.append([aug])
+        picked = concat_df.sample(n=1, random_state=rng.integers(0, 1_000_000)).iloc[0]
+        aug = augment_instance(np.array(picked['Combined']))
+        augmented_rows.append([aug, picked['source'], True])
 
     # Create new DataFrame with augmented data
-    df_aug = pd.DataFrame(augmented_rows, columns=['Combined'])
-    
+    df_aug = pd.DataFrame(augmented_rows, columns=['Combined', 'source', 'augmented'])
+
     df = pd.concat([concat_df, df_aug], ignore_index=True)
     df['label'] = label
     return df
@@ -204,8 +211,8 @@ def main():
     df_concatenated = concatenate_views(cleaned_df)
     df2_concatenated = concatenate_views(cleaned_df2)
 
-    augmented_df = fill(df_concatenated, 1)
-    augmented_df2 = fill(df2_concatenated, 0)
+    augmented_df = fill(df_concatenated, 1, "pos")
+    augmented_df2 = fill(df2_concatenated, 0, "neg")
 
     final_df = pd.concat([augmented_df, augmented_df2], ignore_index=True)
     final_df['Combined'] = final_df['Combined'].apply(lambda x: np.array(x, dtype=np.float32))
