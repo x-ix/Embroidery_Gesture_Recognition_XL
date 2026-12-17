@@ -111,9 +111,9 @@ class RelMultiheadAttention(nn.Module):
         K = self.k_proj(key).view(S, B, self.nhead, self.d_head)
         V = self.v_proj(value).view(S, B, self.nhead, self.d_head)
 
-        # relative position indices
-        # distance = (s - M) - t -> ranges [-(M-1), T-1]
-        dist = torch.arange(S, device=query.device).unsqueeze(1) - torch.arange(T, device=query.device).unsqueeze(0) - M
+        # relative position indices, laid out [T, S] to match the view below
+        # distance = (s - M) - t -> ranges [-M, 0] inside the causal window
+        dist = torch.arange(S, device=query.device).unsqueeze(0) - torch.arange(T, device=query.device).unsqueeze(1) - M
         idxs = (dist + (self.mem_len - 1)).clamp(0, 2 * self.mem_len - 2)
 
         # fetch relative embeddings: [T, S, d_head]
@@ -206,29 +206,28 @@ class TransformerXLStackedEncoder(nn.Module):
 
     def forward(self, x, pad_mask=None, memories=None):
         T, B, _ = x.shape
-        if pad_mask is None:
-            pad_mask = x.new_zeros(B, T, dtype=torch.bool)
         if memories is None:
             memories = [None] * len(self.layers)
         new_memories = []
         for mem, layer in zip(memories, self.layers):
 
-            # build padding mask that covers both memory and current input
-            if mem is not None:
-                M = mem.size(0)
-                mem_mask = torch.zeros(B, M, dtype=torch.bool, device=x.device)
-                combined_mask = torch.cat([mem_mask, pad_mask], dim=1)
-            else:
-                combined_mask = pad_mask
+            # causal window: each position sees itself and the mem_len positions before it, memory included,
+            # so a whole clip in one pass computes exactly what streaming one frame at a time computes.
+            # Padding sits after every real frame, so the window already keeps it away from real positions.
+            M = 0 if mem is None else mem.size(0)
+            t = torch.arange(T, device=x.device).unsqueeze(1) + M
+            s = torch.arange(M + T, device=x.device).unsqueeze(0)
+            window = ((s > t) | (s < t - self.mem_len)).expand(B, T, M + T)
 
-            # apply the layer
-            x = layer(src=x, memory=mem, src_key_padding_mask=combined_mask)
+            # apply the layer; as in Transformer-XL, its memory holds the layer's inputs
+            inputs = x
+            x = layer(src=x, memory=mem, src_mask=window)
 
-            # update memory: if no prior mem, just take the last mem_len of x
+            # update memory: if no prior mem, just take the last mem_len inputs
             if mem is None:
-                new_mem = x.detach()[-self.mem_len:]
+                new_mem = inputs.detach()[-self.mem_len:]
             else:
-                new_mem = update_memory([x], [mem], mem_len=self.mem_len)[0]
+                new_mem = update_memory([inputs], [mem], mem_len=self.mem_len)[0]
             new_memories.append(new_mem)
 
         return self.norm(x), new_memories  
@@ -310,7 +309,9 @@ class TransformerXLClassifier(nn.Module):
         # Forward through encoder with padding mask
         enc_out, new_memories = self.encoder(emb, pad_mask=pad_mask, memories=memories)
 
-        # Classification head
+        # Classification head, read at each clip's last real frame (padding sits after it)
+        if pad_mask is not None:
+            enc_out = enc_out[(~pad_mask).sum(1) - 1, torch.arange(enc_out.size(1), device=enc_out.device)].unsqueeze(0)
         logits = self.head(enc_out)  # [B]
         return logits, new_memories
 
