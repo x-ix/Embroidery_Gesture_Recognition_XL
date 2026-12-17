@@ -105,12 +105,12 @@ Scored the way `inference.py` runs (each held-out real clip streamed frame by fr
 
 | Evaluation | Before | After |
 |---|---|---|
-| Strict | 0.873 | 0.891 |
+| Strict | 0.873 | 0.895 |
 | Optimistic | 0.880 | 0.909 |
 
 Strict trains on three folds, stops early on a fourth and scores the fifth, so the scored clips play no part in training. Optimistic stops early on the scored fold, as `train.py` does. The previous section's figures scored padded batches rather than the live stream, which is why they are higher.
 
-These five repeats were held back while choosing the change. On three earlier repeats the fix was compared with longer patience, keeping the best epoch, a higher learning rate, training on each clip's last ten frames, frame-to-frame velocity as extra input, a summary token, and a two-layer GRU. Only velocity with longer patience scored higher than the fix on both measures; on the held-back repeats it tied the fix, so the fix ships alone. The GRU scored lowest of everything tried: 0.848 strict and 0.867 optimistic, against 0.885 and 0.909 for the unchanged Transformer-XL. Read the strict gain with care: it is one clip in 55, and on the three earlier repeats the fix was 1.2 points below before under strict. The optimistic score, which is how `train.py` picks its model, rose on both sets of repeats.
+These five repeats were held back while choosing the change. On three earlier repeats the fix was compared with longer patience, keeping the best epoch, a higher learning rate, training on each clip's last ten frames, frame-to-frame velocity as extra input, a summary token, and a two-layer GRU. Only velocity with longer patience scored higher than the fix on both measures; on the held-back repeats it finished one clip behind the fix under strict, the measure the choice rested on, so the fix ships alone. The GRU scored lowest of everything tried: 0.848 strict and 0.867 optimistic, against 0.885 and 0.909 for the unchanged Transformer-XL. Read the strict gain with care: it is about one clip in 55, and on the three earlier repeats the fix was 1.2 points below before under strict. The optimistic score, which is how `train.py` picks its model, rose on both sets of repeats.
 
 `best_model.pt` is retrained with the fix (`python train.py`, same seed and split, Python 3.11.11, PyTorch 2.0.1, CPU); `normalisation_stats.pt` is unchanged because the split is. Streamed, it classifies 9 of its 11 held-out clips correctly, as the previous weights do. On the bundled test case it reports the gesture from the first frame, the previous weights from the sixth. The classifier still takes about 1 ms per frame on its own, and `inference.py` averages about 40 ms per frame on a 4-core cloud CPU.
 
