@@ -88,7 +88,32 @@ The fix: `dataset.py` now records which real clip each row comes from (`source` 
 
 The leak inflated accuracy by about two points, so the model was not simply memorising copies. With 55 real clips each clip is worth about 1.8 points, so treat these figures as approximate: the after range is the same code under PyTorch 2.0.1 and a newer build, one clip apart.
 
-The version submitted for assessment is commit [`2a57544`](https://github.com/x-ix/Embroidery_Gesture_Recognition_XL/tree/2a57544e316becd29890db81fd9b8b05d43e19b9). `best_model.pt` and `normalisation_stats.pt` were retrained on the clip-level split (Python 3.11.11, PyTorch 2.0.1, CPU): 9 of its 11 held-out clips are classified correctly, and on the bundled test case it agrees with the previous model on 51 of 52 frames.
+The version submitted for assessment is commit [`2a57544`](https://github.com/x-ix/Embroidery_Gesture_Recognition_XL/tree/2a57544e316becd29890db81fd9b8b05d43e19b9). `best_model.pt` and `normalisation_stats.pt` were retrained on the clip-level split (Python 3.11.11, PyTorch 2.0.1, CPU): 9 of its 11 held-out clips were classified correctly, and on the bundled test case it agreed with the previous model on 51 of 52 frames.
+
+### Training matches live inference (December 2026)
+
+`inference.py` classifies one frame at a time and carries the previous 40 frames as memory. Training did something different, so the model never learnt what it runs live:
+
+- Training read each clip's prediction from the last position of the padded batch, which for most clips is padding rather than the clip's last frame.
+- Training passed each whole clip at once with a memory of zeros, and every frame could see every other frame, later ones included. Live, a frame sees itself and the 40 before it.
+- Memory kept each layer's output instead of its input, so live, each layer attended over states from the layer above.
+- The relative position table was laid out transposed. One frame at a time (live) this changes nothing; with whole clips (training) it scrambled positions.
+
+The fix, identical in `train.py` and `inference.py`: training passes each clip through a causal 40-frame window, so every frame sees exactly what streaming with a 40-frame memory gives it; the prediction is read at each clip's own last frame; memory keeps each layer's input; and the position table is the right way round. Hyperparameters are unchanged. `test_stream.py` checks that a padded training batch gives the same probabilities, to within 1e-5, as `inference.py` streaming each clip frame by frame (clips of 1, 5, 41 and 130 frames).
+
+Scored the way `inference.py` runs (each held-out real clip streamed frame by frame, prediction read at its last frame), 5-fold split by clip, mean of five repeats with different seeds:
+
+| Evaluation | Before | After |
+|---|---|---|
+| Strict | 0.873 | 0.891 |
+| Optimistic | 0.880 | 0.909 |
+
+Strict trains on three folds, stops early on a fourth and scores the fifth, so the scored clips play no part in training. Optimistic stops early on the scored fold, as `train.py` does. The previous section's figures scored padded batches rather than the live stream, which is why they are higher.
+
+These five repeats were held back while choosing the change. On three earlier repeats the fix was compared with longer patience, keeping the best epoch, a higher learning rate, training on each clip's last ten frames, frame-to-frame velocity as extra input, a summary token, and a two-layer GRU. Only velocity with longer patience scored higher than the fix on both measures; on the held-back repeats it tied the fix, so the fix ships alone. The GRU scored lowest of everything tried: 0.848 strict and 0.867 optimistic, against 0.885 and 0.909 for the unchanged Transformer-XL. Read the strict gain with care: it is one clip in 55, and on the three earlier repeats the fix was 1.2 points below before under strict. The optimistic score, which is how `train.py` picks its model, rose on both sets of repeats.
+
+`best_model.pt` is retrained with the fix (`python train.py`, same seed and split, Python 3.11.11, PyTorch 2.0.1, CPU); `normalisation_stats.pt` is unchanged because the split is. Streamed, it classifies 9 of its 11 held-out clips correctly, as the previous weights do. On the bundled test case it reports the gesture from the first frame, the previous weights from the sixth. The classifier still takes about 1 ms per frame on its own, and `inference.py` averages 39 to 44 ms per frame on a 4-core cloud CPU.
+
 
 
 ### Miscellaneous
