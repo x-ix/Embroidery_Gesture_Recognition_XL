@@ -80,7 +80,7 @@ def init_wandb():
         name = f"BS {BATCH_SIZE}, DROP {DROPOUT}, DIM {D_MODEL}, H {NUM_HEADS}, L {NUM_LAYERS}",
         config={
             "architecture": "Transformer (encoder only)",
-            "dataset": "Custom 78/78 mediapipe matrix set for binary classification",
+            "dataset": "Custom mediapipe matrix set for binary classification: 55 real clips (30/25) topped up to 75/75 with augmented copies, split by clip",
 
             #DATA LOADING PARAMETERS
             "batch_size" : BATCH_SIZE,
@@ -125,9 +125,11 @@ def inspect_parquet(parquet_path: str):
 
 # --- Custom Dataset ---
 class TimeSeriesDataset(Dataset):
-    def __init__(self, sequences: List[torch.Tensor], labels: List[torch.Tensor]):
+    def __init__(self, sequences: List[torch.Tensor], labels: List[torch.Tensor], sources: List[str], real: List[bool]):
         self.sequences = sequences
         self.labels = labels
+        self.sources = sources  # id of the real clip each row comes from (augmented copies share their clip's id)
+        self.real = real        # False for augmented copies
 
     def __len__(self):
         return len(self.sequences)
@@ -156,40 +158,33 @@ def load_dataset_from_parquet(parquet_path: str) -> TimeSeriesDataset:
     label_tensors = [torch.tensor(lbl, dtype=torch.long) for lbl in labels]
 
     #return TimeSeriesDataset(normed_seqs, label_tensors)
-    return TimeSeriesDataset(all_seqs, label_tensors)
+    return TimeSeriesDataset(all_seqs, label_tensors, list(df['source']), [not a for a in df['augmented']])
 
 
 
 # --- Split Dataset into Train and Val sets, conduct K-Fold splitting if required ---
+# Splits by real clip, not by row: a clip and its augmented copies always land on the same side,
+# and validation scores real clips only, so the model is never validated on near-copies of what it trained on
 def split_dataset(dataset: Dataset, k=0, iteration=0, train_ratio: float = TRAIN_VAL_RATIO):
-    # Group indices by label (to balance True/False instances in each set)
-    label_0_indices = [i for i in range(len(dataset)) if dataset[i][1].item() == 0]
-    label_1_indices = [i for i in range(len(dataset)) if dataset[i][1].item() == 1]
+    train_sources, val_sources = set(), set()
+    for label in (0, 1):
+        # one entry per real clip of this label (stratified), in the dataset's deterministically shuffled order
+        sources = list(dict.fromkeys(s for s, y in zip(dataset.sources, dataset.labels) if y.item() == label))
 
-    #if not K-Fold, shuffle and split normally, if K-Fold do not shuffle, split based on iteration (current fold)
-    def stratified_split(indices, train_ratio, k=0, iteration=0):
+        #if not K-Fold, shuffle and split normally, if K-Fold take every k-th clip as the current validation fold
         if k == 0:
-            random.shuffle(indices)
-            split = int(len(indices) * train_ratio)
-            return indices[:split], indices[split:]
+            random.shuffle(sources)
+            split = int(len(sources) * train_ratio)
+            train_sources.update(sources[:split])
+            val_sources.update(sources[split:])
         else:
-            if len(indices) % k != 0:
-                print("equal divisions of dataset required")
-                sys.exit()
-            fold_size = len(indices) // k
-            val_start = iteration * fold_size
-            val_end = val_start + fold_size
-            val = indices[val_start:val_end]
-            train = indices[:val_start] + indices[val_end:]
-            return train, val
+            val = set(sources[iteration::k])
+            val_sources.update(val)
+            train_sources.update(set(sources) - val)
 
-    # Perform stratified split on both classes
-    train_0, val_0 = stratified_split(label_0_indices, train_ratio, k, iteration)
-    train_1, val_1 = stratified_split(label_1_indices, train_ratio, k, iteration)
-
-    #combine the two labelled sets for train and validation respectively
-    train_indices = train_0 + train_1
-    val_indices = val_0 + val_1
+    #training keeps augmented copies of its own clips, validation keeps real clips only
+    train_indices = [i for i, s in enumerate(dataset.sources) if s in train_sources]
+    val_indices = [i for i, s in enumerate(dataset.sources) if s in val_sources and dataset.real[i]]
 
     # Shuffle combined indices to avoid label ordering
     random.shuffle(train_indices)
